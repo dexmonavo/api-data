@@ -3,7 +3,7 @@ name: Generate M3U8 Playlists
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '*/5 * * * *'
 
 jobs:
   fetch-and-save:
@@ -54,7 +54,6 @@ jobs:
           }
 
           def extract_token_params(text: str):
-              # محاولة قراءة الرد كـ JSON أولاً
               try:
                   data = json.loads(text)
                   if isinstance(data, dict):
@@ -66,7 +65,6 @@ jobs:
               except ValueError:
                   pass
 
-              # fallback: قراءة الرد كـ query string
               cleaned = text.lstrip('?')
               params = parse_qs(cleaned)
               token = params.get('token', [''])[0]
