@@ -27,11 +27,12 @@ jobs:
         env:
           TOKEN_API_BASE: ${{ secrets.TOKEN_API_BASE }}
         run: |
-          python << 'EOF'
+          python - << 'EOF'
+          import json
           import os
-          import requests
-          from urllib.parse import quote, parse_qs
           import sys
+          from urllib.parse import parse_qs, quote
+          import requests
 
           CHANNELS = {
               'aloula': 'https://cdn.live.easybroadcast.io/abr_corp/73_aloula_w1dqfwm/corp/73_aloula_w1dqfwm_480p/chunks_dvr.m3u8',
@@ -44,28 +45,61 @@ jobs:
               'riyatnt': 'https://cdn.live.easybroadcast.io/abr_corp/73_arryadia-tnt_zcmwjdc/corp/73_arryadia-tnt_zcmwjdc_480p/chunks_dvr.m3u8',
           }
 
-          TOKEN_API = os.environ.get('TOKEN_API_BASE')
+          TOKEN_API = os.environ.get('TOKEN_API_BASE', '').strip()
 
-          def get_stream_url(channel_url):
+          HEADERS = {
+              'Referer': 'https://snrt.player.easybroadcast.io/',
+              'Origin': 'https://snrt.player.easybroadcast.io',
+              'User-Agent': 'Mozilla/5.0',
+          }
+
+          def extract_token_params(text: str):
+              # محاولة قراءة الرد كـ JSON أولاً
+              try:
+                  data = json.loads(text)
+                  if isinstance(data, dict):
+                      token = str(data.get('token', '') or '')
+                      token_path = str(data.get('token_path', '') or '')
+                      expires = str(data.get('expires', '') or '')
+                      if token and token_path and expires:
+                          return token, token_path, expires
+              except ValueError:
+                  pass
+
+              # fallback: قراءة الرد كـ query string
+              cleaned = text.lstrip('?')
+              params = parse_qs(cleaned)
+              token = params.get('token', [''])[0]
+              token_path = params.get('token_path', [''])[0]
+              expires = params.get('expires', [''])[0]
+              return token, token_path, expires
+
+          def get_stream_url(channel_url: str):
+              if not TOKEN_API:
+                  print("TOKEN_API_BASE is empty or missing.", file=sys.stderr)
+                  return None
+
               token_url = f'{TOKEN_API}{quote(channel_url, safe="")}'
               try:
-                  response = requests.get(token_url, timeout=15)
+                  response = requests.get(token_url, headers=HEADERS, timeout=15)
                   response.raise_for_status()
-                  
-                  params = parse_qs(response.text)
-                  token = params.get('token', [''])[0]
-                  token_path = params.get('token_path', [''])[0]
-                  expires = params.get('expires', [''])[0]
 
+                  token, token_path, expires = extract_token_params(response.text)
                   if token and token_path and expires:
                       separator = '&' if '?' in channel_url else '?'
-                      return f"{channel_url}{separator}token={quote(token)}&token_path={quote(token_path)}&expires={quote(expires)}"
+                      return (
+                          f"{channel_url}{separator}"
+                          f"token={quote(token)}&token_path={quote(token_path)}&expires={quote(expires)}"
+                      )
+
+                  print(f"Unexpected response for {channel_url}: {response.text[:200]}", file=sys.stderr)
                   return None
               except requests.RequestException as e:
                   print(f"Error fetching token for {channel_url}: {e}", file=sys.stderr)
                   return None
 
           def main():
+              success_count = 0
               for ch_id, ch_url in CHANNELS.items():
                   print(f"Processing channel: {ch_id}")
                   final_url = get_stream_url(ch_url)
@@ -74,17 +108,18 @@ jobs:
                       single_channel_hls = [
                           "#EXTM3U",
                           "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480",
-                          final_url
+                          final_url,
                       ]
-                      
                       with open(f"{ch_id}.m3u8", "w", encoding="utf-8") as f:
-                          f.write("\n".join(single_channel_hls))
-                          
+                          f.write("\n".join(single_channel_hls) + "\n")
                       print(f"Successfully generated file for: {ch_id}")
+                      success_count += 1
                   else:
                       print(f"Failed to generate URL for: {ch_id}", file=sys.stderr)
 
-              print("All individual files generated successfully.")
+              print(f"Done. Generated {success_count}/{len(CHANNELS)} files.")
+              if success_count == 0:
+                  sys.exit(1)
 
           if __name__ == "__main__":
               main()
@@ -94,6 +129,11 @@ jobs:
         run: |
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
-          git add *.m3u8
-          git commit -m "Update individual M3U8 playlists" || exit 0
+          git add -A -- '*.m3u8'
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "Update individual M3U8 playlists"
+          git pull --rebase origin HEAD
           git push
